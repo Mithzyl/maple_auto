@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.matplotlib/
+.ultralytics/
+data/assets/
+data/generated/
+runs/
+*.onnx
+*.engine
+*.pt

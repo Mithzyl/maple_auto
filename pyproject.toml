@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maple-auto-research"
+version = "0.1.0"
+description = "MapleStory monster detection and own-player tracking research tools"
+requires-python = ">=3.10"
+dependencies = [
+    "mss",
+    "numpy",
+    "opencv-python",
+    "PyYAML",
+    "requests",
+    "ultralytics>=8.4.116,<8.5",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+maple-assets = "maple_auto.cli.assets:main"
+maple-dataset = "maple_auto.cli.dataset:main"
+maple-monitor = "maple_auto.cli.monitor:main"
+maple-track-self = "maple_auto.cli.track_self:main"
+maple-train = "maple_auto.cli.train:main"
+maple-verify = "maple_auto.cli.verify:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+pythonpath = ["src"]
+testpaths = ["tests"]
