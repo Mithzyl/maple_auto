@@ -40,6 +40,8 @@ class YoloDetectionDatasetAuditReport:
     instance_count_by_class: dict[str, int]
     box_instance_count: int
     polygon_instance_count: int
+    box_edge_overflow_count: int
+    non_intersecting_box_count: int
     exact_cross_split_duplicate_count: int
     perceptual_cross_split_near_duplicate_count: int
     perceptual_cross_split_near_duplicate_examples: tuple[tuple[str, str], ...]
@@ -65,6 +67,8 @@ def audit_yolo_detection_dataset(
     *,
     expected_class_names: frozenset[str] | None = None,
     perceptual_hash_distance_threshold: int = 3,
+    allow_box_edge_clipping: bool = False,
+    allow_non_intersecting_box_removal: bool = False,
 ) -> YoloDetectionDatasetAuditReport:
     """Validate a YOLO box dataset and return a bounded audit report.
 
@@ -73,6 +77,8 @@ def audit_yolo_detection_dataset(
     directory. Exact duplicates crossing split boundaries raise an error.
     Perceptual near-duplicates are reported for manual review but do not fail
     automatically because similar game frames may still contain valid motion.
+    Material box edge overflow fails by default; preparation code may opt in to
+    counting clippable boxes before it writes a bounded immutable-source copy.
     """
 
     if not 0 <= perceptual_hash_distance_threshold <= 16:
@@ -90,7 +96,7 @@ def audit_yolo_detection_dataset(
             f"actual={class_names}, expected={sorted(expected_class_names)}"
         )
 
-    split_directories = _read_split_directories(payload, yaml_path.parent)
+    split_directories = resolve_yolo_split_directories(payload, yaml_path.parent)
     audited_images: list[_AuditedImage] = []
     image_count_by_split: dict[str, int] = {}
     label_count_by_split: dict[str, int] = {}
@@ -106,7 +112,7 @@ def audit_yolo_detection_dataset(
             raise YoloDetectionDatasetAuditError(
                 f"split exceeds the 100000 image audit limit: {split_name}"
             )
-        label_directory = _label_directory_for(image_directory)
+        label_directory = resolve_yolo_label_directory(image_directory)
         label_count = 0
         for image_path in split_images:
             image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -125,6 +131,10 @@ def audit_yolo_detection_dataset(
                 class_count=len(class_names),
                 instance_count_by_class_id=instance_count_by_class_id,
                 annotation_kind_counts=annotation_kind_counts,
+                allow_box_edge_clipping=allow_box_edge_clipping,
+                allow_non_intersecting_box_removal=(
+                    allow_non_intersecting_box_removal
+                ),
             )
             audited_images.append(
                 _AuditedImage(
@@ -158,6 +168,11 @@ def audit_yolo_detection_dataset(
         instance_count_by_class=instance_count_by_class,
         box_instance_count=annotation_kind_counts.get("box", 0),
         polygon_instance_count=annotation_kind_counts.get("polygon", 0),
+        box_edge_overflow_count=annotation_kind_counts.get("box_edge_overflow", 0),
+        non_intersecting_box_count=annotation_kind_counts.get(
+            "non_intersecting_box",
+            0,
+        ),
         exact_cross_split_duplicate_count=0,
         perceptual_cross_split_near_duplicate_count=len(near_duplicate_examples),
         perceptual_cross_split_near_duplicate_examples=tuple(
@@ -194,11 +209,17 @@ def _read_class_names(raw_names: object) -> tuple[str, ...]:
     return class_names
 
 
-def _read_split_directories(
+def resolve_yolo_split_directories(
     payload: Mapping[object, object],
     yaml_directory: Path,
 ) -> dict[str, Path]:
-    """Resolve required train/validation and optional test image directories."""
+    """Resolve required split directories, including nested Roboflow exports.
+
+    Some downloaded archives keep ``data.yaml`` beside ``train`` while the
+    YAML still contains ``../train/images``.  The declared path remains the
+    first choice; when it does not exist, the final split-directory suffix is
+    resolved beside the YAML without mutating the downloaded manifest.
+    """
 
     split_directories: dict[str, Path] = {}
     for split_name, yaml_key in (("train", "train"), ("val", "val"), ("test", "test")):
@@ -213,12 +234,28 @@ def _read_split_directories(
             raise YoloDetectionDatasetAuditError(
                 f"split path must be a string directory: {yaml_key}"
             )
-        image_directory = Path(raw_path)
-        if not image_directory.is_absolute():
-            image_directory = (yaml_directory / image_directory).resolve()
-        if not image_directory.is_dir():
+        declared_directory = Path(raw_path)
+        if declared_directory.is_absolute():
+            candidate_directories = [declared_directory.resolve()]
+        else:
+            candidate_directories = [(yaml_directory / declared_directory).resolve()]
+            local_parts = tuple(
+                part for part in declared_directory.parts if part not in (".", "..")
+            )
+            if len(local_parts) >= 2:
+                local_export_directory = (
+                    yaml_directory / Path(*local_parts[-2:])
+                ).resolve()
+                if local_export_directory not in candidate_directories:
+                    candidate_directories.append(local_export_directory)
+        image_directory = next(
+            (candidate for candidate in candidate_directories if candidate.is_dir()),
+            None,
+        )
+        if image_directory is None:
             raise YoloDetectionDatasetAuditError(
-                f"split image directory does not exist: {image_directory}"
+                "split image directory does not exist; checked: "
+                + ", ".join(str(candidate) for candidate in candidate_directories)
             )
         split_directories[split_name] = image_directory
     return split_directories
@@ -235,14 +272,18 @@ def _list_images(image_directory: Path) -> list[Path]:
     )
 
 
-def _label_directory_for(image_directory: Path) -> Path:
-    """Resolve the sibling labels directory used by Roboflow YOLO exports."""
+def resolve_yolo_label_directory(image_directory: Path) -> Path:
+    """Resolve labels for split-first or images-first YOLO directory layouts."""
 
-    if image_directory.name != "images":
+    if image_directory.name == "images":
+        label_directory = image_directory.with_name("labels")
+    elif image_directory.parent.name == "images":
+        label_directory = image_directory.parent.with_name("labels") / image_directory.name
+    else:
         raise YoloDetectionDatasetAuditError(
-            f"split directory must end with 'images': {image_directory}"
+            "split directory must be '<split>/images' or 'images/<split>': "
+            f"{image_directory}"
         )
-    label_directory = image_directory.with_name("labels")
     if not label_directory.is_dir():
         raise YoloDetectionDatasetAuditError(
             f"split label directory does not exist: {label_directory}"
@@ -256,6 +297,8 @@ def _count_valid_labels(
     class_count: int,
     instance_count_by_class_id: Counter[int],
     annotation_kind_counts: Counter[str],
+    allow_box_edge_clipping: bool,
+    allow_non_intersecting_box_removal: bool,
 ) -> None:
     """Validate YOLO box or polygon rows and accumulate instance totals."""
 
@@ -288,8 +331,20 @@ def _count_valid_labels(
                 f"YOLO annotation contains a non-finite coordinate: {label_path}:{line_number}"
             )
         if len(columns) == 5:
-            _validate_box_coordinates(coordinates, label_path, line_number)
+            has_edge_overflow, is_non_intersecting = _validate_box_coordinates(
+                coordinates,
+                label_path,
+                line_number,
+                allow_box_edge_clipping=allow_box_edge_clipping,
+                allow_non_intersecting_box_removal=(
+                    allow_non_intersecting_box_removal
+                ),
+            )
             annotation_kind_counts["box"] += 1
+            if has_edge_overflow:
+                annotation_kind_counts["box_edge_overflow"] += 1
+            if is_non_intersecting:
+                annotation_kind_counts["non_intersecting_box"] += 1
         else:
             _validate_polygon_coordinates(coordinates, label_path, line_number)
             annotation_kind_counts["polygon"] += 1
@@ -300,27 +355,46 @@ def _validate_box_coordinates(
     coordinates: tuple[float, ...],
     label_path: Path,
     line_number: int,
-) -> None:
-    """Validate one box while allowing only subpixel edge-rounding overflow."""
+    *,
+    allow_box_edge_clipping: bool,
+    allow_non_intersecting_box_removal: bool,
+) -> tuple[bool, bool]:
+    """Validate one box and return edge-overflow and non-intersection flags."""
 
     center_x, center_y, width, height = coordinates
-    if not (0.0 <= center_x <= 1.0 and 0.0 <= center_y <= 1.0):
-        raise YoloDetectionDatasetAuditError(
-            f"box center is outside normalized range: {label_path}:{line_number}"
-        )
     if not (0.0 < width <= 1.0 and 0.0 < height <= 1.0):
         raise YoloDetectionDatasetAuditError(
             f"box size is outside normalized range: {label_path}:{line_number}"
         )
-    if (
-        center_x - width / 2.0 < -_NORMALIZED_BOX_EDGE_ROUNDING_TOLERANCE
-        or center_x + width / 2.0 > 1.0 + _NORMALIZED_BOX_EDGE_ROUNDING_TOLERANCE
-        or center_y - height / 2.0 < -_NORMALIZED_BOX_EDGE_ROUNDING_TOLERANCE
-        or center_y + height / 2.0 > 1.0 + _NORMALIZED_BOX_EDGE_ROUNDING_TOLERANCE
-    ):
+    left = center_x - width / 2.0
+    right = center_x + width / 2.0
+    top = center_y - height / 2.0
+    bottom = center_y + height / 2.0
+    has_external_center = not (
+        0.0 <= center_x <= 1.0 and 0.0 <= center_y <= 1.0
+    )
+    if has_external_center and not allow_box_edge_clipping:
+        raise YoloDetectionDatasetAuditError(
+            f"box center is outside normalized range: {label_path}:{line_number}"
+        )
+    is_non_intersecting = has_external_center and (
+        right <= 0.0 or left >= 1.0 or bottom <= 0.0 or top >= 1.0
+    )
+    if is_non_intersecting and not allow_non_intersecting_box_removal:
+        raise YoloDetectionDatasetAuditError(
+            f"box does not intersect the normalized image: {label_path}:{line_number}"
+        )
+    has_material_edge_overflow = (
+        left < -_NORMALIZED_BOX_EDGE_ROUNDING_TOLERANCE
+        or right > 1.0 + _NORMALIZED_BOX_EDGE_ROUNDING_TOLERANCE
+        or top < -_NORMALIZED_BOX_EDGE_ROUNDING_TOLERANCE
+        or bottom > 1.0 + _NORMALIZED_BOX_EDGE_ROUNDING_TOLERANCE
+    )
+    if has_material_edge_overflow and not allow_box_edge_clipping:
         raise YoloDetectionDatasetAuditError(
             f"box edges exceed normalized image bounds: {label_path}:{line_number}"
         )
+    return has_material_edge_overflow, is_non_intersecting
 
 
 def _validate_polygon_coordinates(

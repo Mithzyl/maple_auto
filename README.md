@@ -89,13 +89,15 @@ API 媒体属于 Nexon；这些素材仅应用于本地探索性研究，使用�
 | 数据集 | 页面规模与类别 | 当前用途 | 当前状态 |
 |---|---|---|---|
 | [`maplestory_monster`](https://universe.roboflow.com/maplestory-8odi3/maplestory_monster) | v10 共 830 张；`player`、`monster` | 当前优先训练的通用实体检测模型 | 已下载、完整审查并完成 15 轮训练与离线距离测试 |
-| [`keaizhou`](https://universe.roboflow.com/maplestory-8odi3/keaizhou) | 项目页 5732 张；`player`、`monster` | 后续扩大换装人物、密集怪物和技能特效覆盖 | 24 张联合抽查中的 12 张已通过，尚未下载 |
-| [`kezhou`](https://universe.roboflow.com/maplebuddy/kezhou) | 约 2400 张；`player`、`rope`、`monster` | 后续补充绳索附近和攀爬姿态人物 | 候选，尚未抽查和下载 |
+| [`keaizhou`](https://universe.roboflow.com/maplestory-8odi3/keaizhou) | 本地 v2 导出 9855 张；`player`、`monster` | 扩大换装人物、密集怪物和技能特效覆盖 | 已下载并完整审计；需准备为纯检测数据 |
+| [`kezhou`](https://universe.roboflow.com/maplebuddy/kezhou) | 本地 v14 导出 6810 张；`player`、`monster` | 数据来源对照 | 已下载并审计；原始来源帧全部包含在 `keaizhou` 中，不重复训练 |
 | [`Classic Maplestory`](https://universe.roboflow.com/maplestory-object-detection/classic-maplestory) | 100 张；`Player`、`Mob`、`Rope`、`Item`、`Platform`、`Portal` | 后续地图结构、绳索、平台和传送点研究 | 候选，当前阶段不使用 |
 
 2026-08-10 的抽查从 `maplestory_monster` 与 `keaizhou` 各取 12 张公开原图和标注预览：24 张均为实际游戏或视频画面，覆盖不同地图、换装、怪物密度和特效；未发现完全重复图片，64 位差分感知哈希也没有距离不大于 5 的近重复对。人物与怪物标注整体对应正确，已知限制是部分画面带视频黑边或 UI、少量框偏松，并且只有通用二分类。
 
 `maplestory_monster` v10 的完整审查结果为：训练、验证、测试分别有 592、119、119 张图片，所有图片都有标签；共 6043 个 `monster` 和 263 个 `player` 实例；跨集合精确重复为 0。差分感知哈希报告 264 对高度相似的跨集合连续视频帧，因此验证指标可能偏乐观，仍需保留独立真实截图评估。
+
+四个本地数据集的实测数量、重复来源分析、epoch 建议和 Windows 训练命令见 [`docs/training/four_dataset_training_plan.md`](docs/training/four_dataset_training_plan.md)。
 
 该导出实际混有 31 个边界框和 6275 个分割多边形，并非纯边界框数据。Ultralytics 会跳过同一文件内混用两种格式的图片；正式检测训练前使用项目命令把多边形收缩为框并去掉 3 个重复检测框，原始下载保持不变。模型职责保持分离：
 
@@ -172,7 +174,7 @@ D:\maple_auto\.venv\Scripts\maple-prepare-detection-dataset.exe `
   --output data\prepared\maplestory_monster_v10_detect
 ```
 
-输出目录必须不存在，避免覆盖已经用于训练的数据。命令复制图片、把多边形转换为外接框、修正边缘亚像素舍入并删除转换后重复框，但不会修改原始下载。然后执行训练：
+输出目录必须不存在，避免覆盖已经用于训练的数据。命令复制图片、把多边形转换为外接框、裁正仍与图像相交的越界框、删除完全不可见的框和转换后重复框，但不会修改原始下载。多个已准备数据集可使用 `maple-combine-detection-datasets` 生成不重复复制图片的联合 YAML；完整命令见四数据集训练方案。然后执行训练：
 
 ```powershell
 D:\maple_auto\.venv\Scripts\maple-train.exe `

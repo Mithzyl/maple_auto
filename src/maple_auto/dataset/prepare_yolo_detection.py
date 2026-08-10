@@ -16,7 +16,11 @@ from typing import Mapping, Sequence
 
 import yaml
 
-from .yolo_detection_audit import audit_yolo_detection_dataset
+from .yolo_detection_audit import (
+    audit_yolo_detection_dataset,
+    resolve_yolo_label_directory,
+    resolve_yolo_split_directories,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +32,8 @@ class PreparedYoloDetectionDatasetReport:
     image_count: int
     box_instance_count: int
     converted_polygon_instance_count: int
+    clipped_box_instance_count: int
+    removed_non_intersecting_box_instance_count: int
     removed_duplicate_instance_count: int
 
     def to_dict(self) -> dict[str, object]:
@@ -49,7 +55,11 @@ def prepare_yolo_detection_dataset(
     """
 
     source_yaml_path = source_dataset_yaml.resolve()
-    audit_yolo_detection_dataset(source_yaml_path)
+    audit_yolo_detection_dataset(
+        source_yaml_path,
+        allow_box_edge_clipping=True,
+        allow_non_intersecting_box_removal=True,
+    )
     output_path = output_directory.resolve()
     if output_path.exists():
         raise FileExistsError(f"output dataset directory already exists: {output_path}")
@@ -58,6 +68,10 @@ def prepare_yolo_detection_dataset(
     payload = yaml.safe_load(source_yaml_path.read_text(encoding="utf-8"))
     if not isinstance(payload, Mapping):
         raise ValueError("source dataset YAML must contain a mapping")
+    source_split_directories = resolve_yolo_split_directories(
+        payload,
+        source_yaml_path.parent,
+    )
 
     temporary_path = Path(
         tempfile.mkdtemp(prefix=f".{output_path.name}-", dir=output_path.parent)
@@ -65,20 +79,17 @@ def prepare_yolo_detection_dataset(
     image_count = 0
     box_instance_count = 0
     converted_polygon_instance_count = 0
+    clipped_box_instance_count = 0
+    removed_non_intersecting_box_instance_count = 0
     removed_duplicate_instance_count = 0
     prepared_split_paths: dict[str, str] = {}
     try:
         for split_key in ("train", "val", "test"):
-            raw_split_path = payload.get(split_key)
-            if raw_split_path in (None, ""):
+            source_images = source_split_directories.get(split_key)
+            if source_images is None:
                 continue
-            if not isinstance(raw_split_path, str):
-                raise ValueError(f"source split path must be a string: {split_key}")
-            source_images = Path(raw_split_path)
-            if not source_images.is_absolute():
-                source_images = (source_yaml_path.parent / source_images).resolve()
-            source_labels = source_images.with_name("labels")
-            output_split_name = source_images.parent.name
+            source_labels = resolve_yolo_label_directory(source_images)
+            output_split_name = "valid" if split_key == "val" else split_key
             output_images = temporary_path / output_split_name / "images"
             output_labels = temporary_path / output_split_name / "labels"
             prepared_split_paths[split_key] = f"{output_split_name}/images"
@@ -103,6 +114,10 @@ def prepare_yolo_detection_dataset(
                 converted_polygon_instance_count += (
                     conversion.converted_polygon_instance_count
                 )
+                clipped_box_instance_count += conversion.clipped_box_instance_count
+                removed_non_intersecting_box_instance_count += (
+                    conversion.removed_non_intersecting_box_instance_count
+                )
                 removed_duplicate_instance_count += (
                     conversion.removed_duplicate_instance_count
                 )
@@ -126,6 +141,10 @@ def prepare_yolo_detection_dataset(
         image_count=image_count,
         box_instance_count=box_instance_count,
         converted_polygon_instance_count=converted_polygon_instance_count,
+        clipped_box_instance_count=clipped_box_instance_count,
+        removed_non_intersecting_box_instance_count=(
+            removed_non_intersecting_box_instance_count
+        ),
         removed_duplicate_instance_count=removed_duplicate_instance_count,
     )
     audit_yolo_detection_dataset(output_path / "data.yaml")
@@ -139,6 +158,8 @@ class _LabelConversion:
     rows: tuple[str, ...]
     box_instance_count: int
     converted_polygon_instance_count: int
+    clipped_box_instance_count: int
+    removed_non_intersecting_box_instance_count: int
     removed_duplicate_instance_count: int
 
 
@@ -150,6 +171,8 @@ def _convert_label_file_to_boxes(label_path: Path) -> _LabelConversion:
     seen_converted_rows: set[str] = set()
     box_count = 0
     polygon_count = 0
+    clipped_box_count = 0
+    removed_non_intersecting_box_count = 0
     duplicate_count = 0
     for line_number, raw_line in enumerate(
         label_path.read_text(encoding="utf-8").splitlines(), start=1
@@ -169,6 +192,22 @@ def _convert_label_file_to_boxes(label_path: Path) -> _LabelConversion:
         seen_source_annotations.add(source_key)
 
         if len(coordinates) == 4:
+            center_x, center_y, width, height = coordinates
+            requires_clipping = (
+                center_x - width / 2.0 < 0.0
+                or center_x + width / 2.0 > 1.0
+                or center_y - height / 2.0 < 0.0
+                or center_y + height / 2.0 > 1.0
+            )
+            does_not_intersect = (
+                center_x + width / 2.0 <= 0.0
+                or center_x - width / 2.0 >= 1.0
+                or center_y + height / 2.0 <= 0.0
+                or center_y - height / 2.0 >= 1.0
+            )
+            if does_not_intersect:
+                removed_non_intersecting_box_count += 1
+                continue
             center_x, center_y, width, height = _bound_box(coordinates)
             annotation_kind = "box"
         else:
@@ -202,12 +241,18 @@ def _convert_label_file_to_boxes(label_path: Path) -> _LabelConversion:
         converted_rows.append(converted_row)
         if annotation_kind == "box":
             box_count += 1
+            if requires_clipping:
+                clipped_box_count += 1
         else:
             polygon_count += 1
     return _LabelConversion(
         rows=tuple(converted_rows),
         box_instance_count=box_count,
         converted_polygon_instance_count=polygon_count,
+        clipped_box_instance_count=clipped_box_count,
+        removed_non_intersecting_box_instance_count=(
+            removed_non_intersecting_box_count
+        ),
         removed_duplicate_instance_count=duplicate_count,
     )
 

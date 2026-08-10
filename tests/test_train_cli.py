@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from maple_auto.cli.train import validate_training_device
+from maple_auto.cli.train import build_argument_parser, validate_training_device
 
 
 def test_mps_request_fails_instead_of_silently_using_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -23,3 +23,13 @@ def test_cpu_request_remains_valid_when_mps_is_unavailable(
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
 
     validate_training_device("cpu")
+
+
+def test_training_parser_accepts_bounded_early_stopping_patience() -> None:
+    """Training plans must be able to stop after validation stops improving."""
+
+    args = build_argument_parser().parse_args(
+        ["--data", "dataset.yaml", "--patience", "8"]
+    )
+
+    assert args.patience == 8

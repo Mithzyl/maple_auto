@@ -12,6 +12,9 @@ dist/
 data/assets/
 data/external/
 data/generated/
+data/keaizhou/
+data/kezhou/
+data/maplestory_monster/
 data/prepared/
 runs/
 *.onnx

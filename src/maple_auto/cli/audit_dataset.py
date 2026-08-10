@@ -23,6 +23,16 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="Expected class name; repeat for every required class.",
     )
     parser.add_argument("--near-duplicate-distance", type=int, default=3)
+    parser.add_argument(
+        "--allow-box-edge-clipping",
+        action="store_true",
+        help="Count normalized boxes crossing image edges instead of rejecting them.",
+    )
+    parser.add_argument(
+        "--allow-non-intersecting-box-removal",
+        action="store_true",
+        help="Count fully invisible boxes that a prepared copy will remove.",
+    )
     return parser
 
 
@@ -37,6 +47,10 @@ def main() -> None:
         args.data,
         expected_class_names=expected_classes,
         perceptual_hash_distance_threshold=args.near_duplicate_distance,
+        allow_box_edge_clipping=args.allow_box_edge_clipping,
+        allow_non_intersecting_box_removal=(
+            args.allow_non_intersecting_box_removal
+        ),
     )
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
 

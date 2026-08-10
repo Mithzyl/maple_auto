@@ -131,6 +131,63 @@ def test_audit_rejects_box_with_material_edge_overflow(tmp_path: Path) -> None:
         audit_yolo_detection_dataset(yaml_path)
 
 
+def test_audit_reports_explicitly_allowed_box_edge_clipping(tmp_path: Path) -> None:
+    """Preparation audits may count clippable edge overflow without hiding it."""
+
+    yaml_path = _make_dataset(tmp_path)
+    overflow_label = tmp_path / "train" / "labels" / "sample_0.txt"
+    overflow_label.write_text("0 0.99 0.5 0.08 0.5\n", encoding="utf-8")
+
+    report = audit_yolo_detection_dataset(yaml_path, allow_box_edge_clipping=True)
+
+    assert report.box_edge_overflow_count == 1
+
+
+def test_audit_allows_clipping_when_box_center_is_outside_but_box_intersects(
+    tmp_path: Path,
+) -> None:
+    """An edge-truncated box may have an external center if some area is visible."""
+
+    yaml_path = _make_dataset(tmp_path)
+    overflow_label = tmp_path / "train" / "labels" / "sample_0.txt"
+    overflow_label.write_text("0 1.01 0.5 0.04 0.5\n", encoding="utf-8")
+
+    report = audit_yolo_detection_dataset(yaml_path, allow_box_edge_clipping=True)
+
+    assert report.box_edge_overflow_count == 1
+
+
+def test_audit_rejects_non_intersecting_box_even_when_clipping_is_allowed(
+    tmp_path: Path,
+) -> None:
+    """Clipping mode must not preserve an annotation fully outside the image."""
+
+    yaml_path = _make_dataset(tmp_path)
+    outside_label = tmp_path / "train" / "labels" / "sample_0.txt"
+    outside_label.write_text("0 1.2 0.5 0.1 0.5\n", encoding="utf-8")
+
+    with pytest.raises(YoloDetectionDatasetAuditError, match="does not intersect"):
+        audit_yolo_detection_dataset(yaml_path, allow_box_edge_clipping=True)
+
+
+def test_audit_reports_explicitly_allowed_non_intersecting_box_removal(
+    tmp_path: Path,
+) -> None:
+    """Preparation audits may count fully invisible boxes that will be removed."""
+
+    yaml_path = _make_dataset(tmp_path)
+    outside_label = tmp_path / "train" / "labels" / "sample_0.txt"
+    outside_label.write_text("0 1.2 0.5 0.1 0.5\n", encoding="utf-8")
+
+    report = audit_yolo_detection_dataset(
+        yaml_path,
+        allow_box_edge_clipping=True,
+        allow_non_intersecting_box_removal=True,
+    )
+
+    assert report.non_intersecting_box_count == 1
+
+
 def test_audit_rejects_exact_duplicate_across_splits(tmp_path: Path) -> None:
     """The same encoded image in train and validation must stop the audit."""
 
@@ -140,3 +197,48 @@ def test_audit_rejects_exact_duplicate_across_splits(tmp_path: Path) -> None:
 
     with pytest.raises(YoloDetectionDatasetAuditError, match="cross-split duplicate"):
         audit_yolo_detection_dataset(yaml_path)
+
+
+def test_audit_recovers_nested_roboflow_export_paths(tmp_path: Path) -> None:
+    """A nested export must recover when Roboflow paths point one level too high."""
+
+    export_root = tmp_path / "download" / "dataset.yolo26"
+    yaml_path = _make_dataset(export_root)
+    payload = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    payload.update(
+        {
+            "train": "../train/images",
+            "val": "../valid/images",
+            "test": "../test/images",
+        }
+    )
+    yaml_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+
+    report = audit_yolo_detection_dataset(yaml_path)
+
+    assert report.image_count_by_split == {"train": 1, "val": 1, "test": 1}
+
+
+def test_audit_accepts_images_first_split_layout(tmp_path: Path) -> None:
+    """Generated datasets using images/train and labels/train must be auditable."""
+
+    for index, split_name in enumerate(("train", "val")):
+        _write_image(tmp_path / "images" / split_name / f"sample_{index}.jpg", 70 + index)
+        _write_detection(tmp_path / "labels" / split_name / f"sample_{index}.txt", 0)
+    yaml_path = tmp_path / "data.yaml"
+    yaml_path.write_text(
+        yaml.safe_dump(
+            {
+                "train": "images/train",
+                "val": "images/val",
+                "names": ["monster"],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    report = audit_yolo_detection_dataset(yaml_path)
+
+    assert report.image_count_by_split == {"train": 1, "val": 1}
+    assert report.label_count_by_split == {"train": 1, "val": 1}

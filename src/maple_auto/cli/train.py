@@ -26,6 +26,12 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="Ultralytics model path; defaults to yolo26n.pt or yolo26n-seg.pt.",
     )
     parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=20,
+        help="Stop after this many epochs without validation improvement; 0 disables it.",
+    )
     parser.add_argument("--image-size", type=int, default=640)
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--workers", type=int, default=4)
@@ -68,6 +74,8 @@ def train_requested_model(args: argparse.Namespace) -> object:
         raise FileNotFoundError(f"Dataset YAML does not exist: {args.data}")
     if args.epochs < 1 or args.epochs > 10_000:
         raise ValueError("--epochs must be between 1 and 10000")
+    if args.patience < 0 or args.patience > 1_000:
+        raise ValueError("--patience must be between 0 and 1000")
     if args.image_size < 128 or args.image_size > 2048:
         raise ValueError("--image-size must be between 128 and 2048")
     if args.batch == 0 or args.batch < -1:
@@ -87,6 +95,7 @@ def train_requested_model(args: argparse.Namespace) -> object:
     return model.train(
         data=str(args.data.resolve()),
         epochs=args.epochs,
+        patience=args.patience,
         imgsz=args.image_size,
         batch=args.batch,
         workers=args.workers,

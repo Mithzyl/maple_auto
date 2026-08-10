@@ -22,6 +22,7 @@ test = ["pytest"]
 [project.scripts]
 maple-audit-dataset = "maple_auto.cli.audit_dataset:main"
 maple-assets = "maple_auto.cli.assets:main"
+maple-combine-detection-datasets = "maple_auto.cli.combine_detection_datasets:main"
 maple-dataset = "maple_auto.cli.dataset:main"
 maple-extract-self-template = "maple_auto.cli.extract_self_template:main"
 maple-infer-images = "maple_auto.cli.infer_images:main"
