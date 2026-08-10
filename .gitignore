@@ -1,4 +1,5 @@
 .venv/
+.DS_Store
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -9,7 +10,9 @@ dist/
 .matplotlib/
 .ultralytics/
 data/assets/
+data/external/
 data/generated/
+data/prepared/
 runs/
 *.onnx
 *.engine

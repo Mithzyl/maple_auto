@@ -1,11 +1,11 @@
 # 冒险岛怪物与角色视觉研究
 
-本项目当前只处理两类能力：
+本项目的视觉层目标包括：
 
 1. 生成怪物与通用玩家角色的 YOLO26 检测/分割训练集；
-2. 用“自己的模板 + 局部分割 + 时序运动”持续锁定自己的角色。
+2. 用“局部分割 + 时序运动”持续锁定自己的角色和怪物轨迹，并计算每只怪物到自己的距离。
 
-地图背景识别、小地图路线规划、自动行走、攻击和按键控制不属于当前版本。项目只输出视觉坐标和跟踪状态。
+最终目标是在确认同一平台后左右移动，并在怪物进入攻击范围时自动攻击。当前阶段只实现只读视觉能力：实体识别、自己的身份锁定、怪物轨迹和距离测算；平台判定、路线规划、自动行走、攻击决策和按键控制均尚未实现。
 
 素材下载流程参考了示例项目的 [`tools/mob_maker.py`](https://github.com/KenYu910645/MapleStoryAutoLevelUp/blob/main/tools/mob_maker.py)，模型接口采用 [Ultralytics YOLO26](https://docs.ultralytics.com/models/yolo26/)。原脚本把透明像素改成绿色，本项目保留透明通道以直接生成框和分割掩码。
 
@@ -13,16 +13,17 @@
 
 YOLO26 可以识别 `player_character`，但画面中的自己和路过玩家都属于同一视觉类别。将 `self_player` 作为训练类别会把衣服、发型和特效误当成永久身份，而且换装后容易失效。
 
-当前运行链路把两件事分开：
+当前运行链路把通用识别和身份跟踪分开：
 
 ```text
-YOLO26-seg：怪物类别 + 通用玩家角色候选
-                         ↓
-自己的模板：角色身体、姓名牌或二者的多个姿态
-                         ↓
-局部搜索 + 分割：只在运动预测附近寻找并细化轮廓
-                         ↓
-时序追踪：短时遮挡使用预测，超过上限才丢失身份
+具体类别 YOLO26-seg：怪物类别 + 通用玩家候选
+通用 YOLO26-detect：player + monster 的真实画面候选
+                         │
+                         ├─ 自己的模板 + 局部分割 + 时序运动：锁定自己的身份
+                         │
+                         └─ 同类脚点关联 + 速度预测：为怪物分配稳定轨迹编号
+                                                ↓
+                         计算每只怪物与自己脚点之间的距离
 ```
 
 这能处理三种常见情况：怪物遮挡自己、其他玩家短暂重叠、自己的攻击动画改变。若出现与自己外观完全相同的玩家，建议额外提供姓名牌模板；身份丢失后的全图重新捕获使用更高置信度阈值。
@@ -32,7 +33,7 @@ YOLO26-seg：怪物类别 + 通用玩家角色候选
 当前工作区使用项目内虚拟环境：
 
 ```powershell
-D:\maple_auto\.venv\Scripts\python.exe -m pip install --no-cache-dir -e ".[test]"
+D:\maple_auto\.venv\Scripts\python.exe -m pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -e ".[test]"
 ```
 
 所有安装命令都使用 `--no-cache-dir`。验证环境：
@@ -51,7 +52,9 @@ D:\maple_auto\.venv\Scripts\maple-verify.exe
 
 Ultralytics 和 Matplotlib 的运行设置分别保存在项目内 `.ultralytics`、`.matplotlib`，不依赖用户配置目录。需要改变位置时设置 `MAPLE_ULTRALYTICS_CONFIG_DIR` 或 `MAPLE_MATPLOTLIB_CONFIG_DIR`。
 
-## 1. 无人工下载与标注素材
+## 1. 数据来源与用途
+
+### MapleStory.io 透明素材
 
 默认从 MapleStory.io 的 GMS 65 资源下载 28 种怀旧服早期常见怪物，并下载一个已验证装备用例的完整角色动作归档。怪物名称来自 API，不靠文件名猜测；同名怪物优先选择最低 ID，避免选中活动副本；死亡动作默认排除；透明通道保留为精确标注依据。
 
@@ -76,6 +79,27 @@ D:\maple_auto\.venv\Scripts\maple-assets.exe `
 - `data/assets/asset_registry.json`：来源、版本、怪物 ID、名称，以及每个文件的大小和 SHA-256 校验值。
 
 API 媒体属于 Nexon；这些素材仅应用于本地探索性研究，使用和分发前需遵守相应条款。
+
+### Roboflow 真实游戏画面
+
+透明素材不能覆盖真实地图、伤害数字、技能特效、宠物、UI 和不同换装人物，因此使用下列公开数据集作为补充来源。Roboflow 页面标注的许可证均为 CC BY 4.0，但游戏画面的底层素材权利仍属于 Nexon；本项目只将其用于本地研究，不重新分发合并后的图片数据。
+
+| 数据集 | 页面规模与类别 | 当前用途 | 当前状态 |
+|---|---|---|---|
+| [`maplestory_monster`](https://universe.roboflow.com/maplestory-8odi3/maplestory_monster) | v10 共 830 张；`player`、`monster` | 当前优先训练的通用实体检测模型 | 已下载、完整审查并完成 1 轮 CPU 基准 |
+| [`keaizhou`](https://universe.roboflow.com/maplestory-8odi3/keaizhou) | 项目页 5732 张；`player`、`monster` | 后续扩大换装人物、密集怪物和技能特效覆盖 | 24 张联合抽查中的 12 张已通过，尚未下载 |
+| [`kezhou`](https://universe.roboflow.com/maplebuddy/kezhou) | 约 2400 张；`player`、`rope`、`monster` | 后续补充绳索附近和攀爬姿态人物 | 候选，尚未抽查和下载 |
+| [`Classic Maplestory`](https://universe.roboflow.com/maplestory-object-detection/classic-maplestory) | 100 张；`Player`、`Mob`、`Rope`、`Item`、`Platform`、`Portal` | 后续地图结构、绳索、平台和传送点研究 | 候选，当前阶段不使用 |
+
+2026-08-10 的抽查从 `maplestory_monster` 与 `keaizhou` 各取 12 张公开原图和标注预览：24 张均为实际游戏或视频画面，覆盖不同地图、换装、怪物密度和特效；未发现完全重复图片，64 位差分感知哈希也没有距离不大于 5 的近重复对。人物与怪物标注整体对应正确，已知限制是部分画面带视频黑边或 UI、少量框偏松，并且只有通用二分类。
+
+`maplestory_monster` v10 的完整审查结果为：训练、验证、测试分别有 592、119、119 张图片，所有图片都有标签；共 6043 个 `monster` 和 263 个 `player` 实例；跨集合精确重复为 0。差分感知哈希报告 264 对高度相似的跨集合连续视频帧，因此验证指标可能偏乐观，仍需保留独立真实截图评估。
+
+该导出实际混有 31 个边界框和 6275 个分割多边形，并非纯边界框数据。Ultralytics 会跳过同一文件内混用两种格式的图片；正式检测训练前使用项目命令把多边形收缩为框并去掉 3 个重复检测框，原始下载保持不变。模型职责保持分离：
+
+- `maplestory_monster` 等外部数据训练独立的 `player/monster` 通用检测模型；
+- MapleStory.io 透明素材继续训练具体怪物类别与 `player_character` 的分割模型；
+- 自己与其他玩家不拆成两个 YOLO 类别，而是在通用人物候选上通过模板和时序身份锁区分。
 
 ## 2. 自动生成 YOLO26 训练集
 
@@ -129,6 +153,46 @@ D:\maple_auto\.venv\Scripts\maple-train.exe `
 
 检测任务使用 `--task detect --model yolo26n.pt`。第一次使用 `.pt` 权重时，Ultralytics 会联网下载预训练权重。
 
+从 Roboflow 下载的 `maplestory_monster` v10 YOLO26 数据包放在独立目录，例如 `data/external/maplestory_monster_v10`。训练前先检查其 `data.yaml` 仍然只有 `player` 和 `monster` 两类：
+
+```powershell
+D:\maple_auto\.venv\Scripts\maple-audit-dataset.exe `
+  --data data\external\maplestory_monster_v10\data.yaml `
+  --expected-class player `
+  --expected-class monster
+```
+
+审查命令会验证图片可解码、每张图片有对应标签、类别编号以及归一化框或多边形合法，并拒绝训练集、验证集或测试集之间的完全重复图片；感知哈希近重复只列入报告供人工复核，不自动删除文件。将混合标注准备为纯检测数据：
+
+```powershell
+D:\maple_auto\.venv\Scripts\maple-prepare-detection-dataset.exe `
+  --data data\external\maplestory_monster_v10\data.yaml `
+  --output data\prepared\maplestory_monster_v10_detect
+```
+
+输出目录必须不存在，避免覆盖已经用于训练的数据。命令复制图片、把多边形转换为外接框、修正边缘亚像素舍入并删除转换后重复框，但不会修改原始下载。然后执行训练：
+
+```powershell
+D:\maple_auto\.venv\Scripts\maple-train.exe `
+  --data data\prepared\maplestory_monster_v10_detect\data.yaml `
+  --task detect `
+  --model yolo26n.pt `
+  --epochs 15 `
+  --image-size 640 `
+  --batch 8 `
+  --workers 0 `
+  --device cpu `
+  --no-amp `
+  --project runs\entities `
+  --name yolo26n_detect_maplestory_monster_v10_cpu
+```
+
+macOS 对应命令把入口改为 `.venv/bin/maple-train`、路径分隔符改为 `/`。本机 Apple M4 使用完整规范化数据、YOLO26n detect、640 分辨率、批量大小 8、`workers=0` 的 1 轮 CPU 墙钟时间为 `157.34` 秒；训练主体加首次验证约 `0.036` 小时。15 轮预计约 32 至 40 分钟，实际取决于温控和同时运行的程序。
+
+当前阶段选择目标检测模型（object detection），因为轨迹、脚点和距离只依赖边界框，检测模型计算量较小，而且能稳定消费规范化后的全部样本。具体怪物类别和局部掩码继续使用现有 29 类 YOLO26n-seg；等外部数据统一为可靠多边形并建立独立验证集后，再训练通用 `player/monster` 分割模型。
+
+本机 PyTorch 已编译 MPS，但在当前 macOS 27 上报告 MPS 不可用；实测指定 `--device mps` 时 Ultralytics 会回退到 CPU，因此没有有效的 MPS 训练耗时。训练入口现会提前拒绝这种请求，防止把 CPU 结果误记为 MPS。当前应使用 `--device cpu`。
+
 使用 `.yaml` 从随机权重进行离线管线测试时，可以加 `--no-amp`，避免 Ultralytics 的自动混合精度自检尝试下载参考权重。正式 GPU 训练建议保留自动混合精度。
 
 ## 4. 持续跟踪自己的角色
@@ -162,7 +226,16 @@ D:\maple_auto\.venv\Scripts\maple-monitor.exe `
   --preview
 ```
 
-监视器仅输出自己和最近怪物的坐标，不包含按键控制。`--detect-every-frames 2` 让模板追踪每帧运行、YOLO26 每两帧运行一次，后续可以根据实测帧率调整。
+监视器不包含按键控制。`--detect-every-frames 2` 让自己的模板追踪每帧运行、YOLO26 每两帧运行一次；检测间隔帧中的怪物位置由轨迹速度预测，超过丢失上限后删除该轨迹。
+
+每次 JSON 输出包含：
+
+- `own_player_status`、`own_player_feet`：自己的身份状态和脚点；
+- `monster_tracks`：每只怪物的稳定 `track_id`、类别、实测或预测状态、脚点、丢失帧数，以及水平、垂直和加权距离；
+- `target_track_id`、`target_weighted_distance_pixels`：当前加权距离最近的怪物；
+- `detector_ran`：本帧是否实际运行了 YOLO，便于区分实测帧和轨迹预测帧。
+
+垂直距离权重只能降低选中其他高度怪物的概率，不能证明怪物与自己处于同一平台。平台判定必须使用后续的地形或运动约束模块。
 
 ## 数据集仍需要的真实校验
 
@@ -186,20 +259,24 @@ D:\maple_auto\.venv\Scripts\python.exe -m pytest
 
 ## 当前已验证基线
 
-- 环境：Python 3.12.13、Ultralytics 8.4.116、PyTorch 2.13.0+cu132、OpenCV 5.0.0、RTX 5060；
+- 本机环境：Apple Silicon macOS、Python 3.11、Ultralytics 8.4.117、PyTorch 2.13.0、OpenCV 5.0.0；
 - 源素材：28 种怪物共 247 帧、角色动作 4464 帧，全部可解码且具有透明通道；
 - 合成数据：640×640 分割图 3000 张，其中训练 2400、验证 600，29 个类别共 11877 个实例；
 - 标签检查：3000 张图片和 3000 个标签均可被 Ultralytics 解析，归一化坐标无越界，每类 382 至 440 个实例；
-- 冒烟训练：29 类 YOLO26n-seg 随机初始化、320 分辨率、1 个 epoch 已在 RTX 5060 完整训练和验证；
-- 预训练实验：官方 `yolo26n-seg.pt`、640 分辨率、批量大小 16、5 个 epoch 的墙钟时间为 555.995 秒；第 5 轮框 mAP50-95 为 0.60164，掩码 mAP50-95 为 0.54623；
-- 推理：`runs/entities/yolo26n_segment_pretrained_5epochs/weights/best.pt` 能重新加载并返回标准化检测框及分割掩码；
-- 自动测试：21 项通过。
+- 本机 CPU 训练：官方 `yolo26n-seg.pt`、320 分辨率、批量大小 8、数据加载进程 0、5 个 epoch，墙钟时间约 0.361 小时；
+- 本机合成验证指标：框 mAP50 `0.42269`、框 mAP50-95 `0.36584`、掩码 mAP50 `0.42166`、掩码 mAP50-95 `0.30826`；
+- 本机权重：`runs/entities/yolo26n_segment_macos_cpu_dev_5epochs/weights/best.pt`，SHA-256 为 `c26b8c64b90bcab0f79e636abc09078c63c7683b30b033d13d62cab70b6cc5e2`；
+- 通用检测数据：830 张图、6306 个原始实例；规范化后 6303 个纯检测实例，Ultralytics 扫描训练/验证数据均为 `0 corrupt`；
+- 通用检测 CPU 单轮基准：YOLO26n detect、640 分辨率、批量大小 8、数据加载进程 0，墙钟时间 `157.34` 秒；
+- MPS 当前不可用：PyTorch 2.13 在 macOS 27 的运行时检查失败，项目会拒绝 `--device mps`，避免 Ultralytics 静默回退 CPU；
+- 真实战斗截图暴露明显域差距：通用人物只有低置信度候选，斧木妖漏检，伤害数字和小地图产生误检，因此合成验证指标不能代表真实游戏精度；
+- 怪物轨迹测试覆盖稳定编号、检测间隔预测、同类多实例关联、玩家排除、丢失清除和相对距离。
 
-随机初始化冒烟权重只用于验证训练管线，其验证 mAP 为 0。当前 5 轮预训练权重已在合成验证集上取得非零指标，但仍应加入真实游戏画面作为背景或伪标注样本，并用独立真实截图评估。完整实验记录见 `docs/training/yolo26n_segment_pretrained_5epochs.md`。
+当前 5 轮预训练权重已在合成验证集上取得非零指标，但仍应加入真实游戏画面并用独立截图评估。`docs/training/yolo26n_segment_pretrained_5epochs.md` 是原项目 Windows/RTX 5060 的参考实验记录，不代表这台 Mac 的本机结果。
 
 ## 当前权重类别
 
-当前 `runs/entities/yolo26n_segment_pretrained_5epochs/weights/best.pt` 的类别编号为：
+当前 `runs/entities/yolo26n_segment_macos_cpu_dev_5epochs/weights/best.pt` 的类别编号为：
 
 ```text
  0 axe_stump             10 green_mushroom       20 ribbon_pig

@@ -46,6 +46,21 @@ def build_argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def validate_training_device(device: str) -> None:
+    """Reject an unavailable MPS request before Ultralytics can fall back to CPU.
+
+    CPU and CUDA selection keep their existing Ultralytics behavior.  MPS is
+    checked here because current Ultralytics versions may accept ``mps`` and
+    then train on CPU, which makes device benchmarks and run names misleading.
+    """
+
+    if device.strip().lower().startswith("mps") and not torch.backends.mps.is_available():
+        raise RuntimeError(
+            "MPS was requested but is unavailable to this PyTorch process; "
+            "use --device cpu or fix the local PyTorch/macOS compatibility first"
+        )
+
+
 def train_requested_model(args: argparse.Namespace) -> object:
     """Validate arguments, construct YOLO26, and optionally start local training."""
 
@@ -59,6 +74,7 @@ def train_requested_model(args: argparse.Namespace) -> object:
         raise ValueError("--batch must be -1 or a positive integer")
     if args.workers < 0 or args.workers > 64:
         raise ValueError("--workers must be between 0 and 64")
+    validate_training_device(args.device)
 
     model_stem = "yolo26n-seg" if args.task == "segment" else "yolo26n"
     model_source = args.model or f"{model_stem}.pt"
