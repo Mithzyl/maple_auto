@@ -264,9 +264,24 @@ macOS 离线开发或屏幕测试使用相同参数语义：
 
 ### HP/MP/经验值检测状态
 
-当前尚未实现 HP（生命值）、MP（魔法值）和 EXP（经验值）检测。仓库中没有对应的游戏客户区定位、HUD 配置、状态条颜色解析、OCR、监视器输出字段或测试；现有截图中的底部状态栏只作为画面内容输入，不会被读取。在该模块完成前，自动恢复、停止攻击、资源不足、升级进度和经验停滞判断都没有可靠输入。
+当前已经实现第一条 Windows 只读链路：按窗口标题和进程名定位 `Maplestory_Classic`，通过 `GetClientRect`、`ClientToScreen` 和窗口 DPI 获取物理客户区，再用 `mss` 保存一帧或直接计算 HP（生命值）、MP（魔法值）和 EXP（经验值）颜色条比例。桌面捕获无法读取被其他窗口覆盖的游戏内容，因此窗口最小化或不在前台时会明确失败，不会把覆盖窗口误识别为 HUD。
 
-后续方案使用状态条颜色填充宽度作为主要比例来源，以 OCR 作为可选校验；Windows 实机读取游戏客户区并负责受控按键，macOS 使用保存截图完成通用图像算法和物品策略测试。HP 或 MP 连续低于 50% 后使用恢复物品的状态机、经验值升级回零、窗口尺寸与 DPI、失败保护和分阶段验收均在当前设计文档中定义：[`docs/hud_resource_detection_design.md`](docs/hud_resource_detection_design.md)。该文档描述未来实现，不代表当前监视器已经具有这些参数或行为。
+当前固定配置 `configs/hud/maplestory_classic_2732x1536.yaml` 只支持本机已校准的 `2732×1536` 物理客户区；游戏逻辑分辨率是 `1366×768`，Windows 显示器缩放为 200%，因此桌面捕获的长宽均为逻辑分辨率的 2 倍。实测 `HP 398/398`、`MP 820/820`、`EXP 56.86%` 的画面分别输出 `1.0`、`1.0`、`0.5652`。
+
+程序输出的 `210/210` 和 `130/230` 是颜色条像素宽度，不是游戏数值：HUD 配置提供状态条内部总宽度，HSV 颜色掩码统计从左侧连续填充的列数。界面文字 `398/398`、`820/820` 和 `56.86%` 当前由人工读取，仅用于校验颜色条结果；仓库尚未实现 OCR。自动锚点重定位、多分辨率配置、OCR、连续监视、物品策略和按键输入仍未实现。
+
+```powershell
+# 保存一张前台游戏客户区截图；不会发送按键
+D:\maple_auto\.venv\Scripts\python.exe -m maple_auto.cli.capture_window `
+  --output data\external\live_capture\maplestory_client.png
+
+# 读取一张保存图片；省略 --image 时读取当前前台游戏客户区
+D:\maple_auto\.venv\Scripts\python.exe -m maple_auto.cli.read_resources `
+  --hud-profile configs\hud\maplestory_classic_2732x1536.yaml `
+  --image data\external\live_capture\maplestory_client.png
+```
+
+安装刷新后也可以使用 `maple-capture-window.exe` 和 `maple-read-resources.exe`。HP 或 MP 连续低于 50% 后使用恢复物品的状态机、经验值升级回零、窗口尺寸与 DPI、失败保护和分阶段验收见 [`docs/hud_resource_detection_design.md`](docs/hud_resource_detection_design.md)。
 
 ## 数据集仍需要的真实校验
 
@@ -304,7 +319,7 @@ D:\maple_auto\.venv\Scripts\python.exe -m pytest
 - 15 轮最佳权重 SHA-256：`7e41e0914271d7b7b75fe26dc33bbaf9fb48ef1f051c0f0c938e5a0f16de7f81`；
 - 三张对话真实截图在置信度 `0.25` 下均无检测；降至 `0.05` 后只得到战斗截图底部 UI 的两个低置信度 `player` 误检，实际人物和怪物仍漏检；该结果记录为后续数据迭代基线，不阻塞当前功能链路开发；
 - 自己的双姿态模板可稳定通过 20 帧测试；无状态距离链路把持久化怪物轨迹和预测旧框降为 `0`，20/20 帧均输出当前怪物距离；当前主要风险转为真实截图漏检和误检，尚不能用于攻击条件。
-- HP/MP/经验值检测尚未实现，监视器当前没有生命值、魔法值、经验进度或资源不足状态输出；跨平台实现和自动使用物品方案见 [`docs/hud_resource_detection_design.md`](docs/hud_resource_detection_design.md)。
+- Windows 前台客户区单帧捕获已经通过 `Maplestory_Classic` 实机验证；`2732×1536` 固定 HUD 配置读取 HP `1.0`、MP `1.0`、EXP `0.5652`，EXP 与界面 `56.86%` 相差约 `0.34` 个百分点。连续监视、自动定位、OCR、资源不足状态和物品策略尚未实现。
 
 当前 5 轮预训练权重已在合成验证集上取得非零指标，但仍应加入真实游戏画面并用独立截图评估。`docs/training/yolo26n_segment_pretrained_5epochs.md` 是原项目 Windows/RTX 5060 的参考实验记录，不代表这台 Mac 的本机结果。
 

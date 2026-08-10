@@ -1,0 +1,23 @@
+profile_name: maplestory_classic_2732x1536
+expected_client_aspect_ratio: 1.7786458333333333
+aspect_ratio_tolerance: 0.01
+expected_client_width_range: [2720, 2744]
+expected_client_height_range: [1528, 1544]
+
+# Calibrated from a foreground client capture on 2026-08-10. These are the
+# colored interiors, excluding the metallic HUD borders and resource text.
+hp_bar_region:
+  left: 0.3682284041
+  top: 0.9765625
+  width: 0.0768667643
+  height: 0.0182291667
+mp_bar_region:
+  left: 0.4472913616
+  top: 0.9765625
+  width: 0.0768667643
+  height: 0.0182291667
+experience_bar_region:
+  left: 0.5300146413
+  top: 0.9765625
+  width: 0.0841874085
+  height: 0.0182291667
