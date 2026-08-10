@@ -3,7 +3,7 @@
 import numpy as np
 
 from maple_auto.cli.monitor import build_monitoring_output
-from maple_auto.inference import EntityDetection
+from maple_auto.inference import EntityDetection, calculate_monster_detection_distances
 from maple_auto.tracking import BoundingBox, OwnPlayerObservation, TrackStatus
 from maple_auto.tracking.monsters import (
     MonsterTracker,
@@ -149,29 +149,48 @@ def test_monster_distances_stop_without_own_player_identity() -> None:
     assert calculate_monster_distances(tracks, lost_player) == []
 
 
-def test_monitoring_output_reports_each_track_and_nearest_target() -> None:
-    """Monitor JSON must expose stable IDs and distances for all live monsters."""
+def test_monitoring_output_reports_current_detections_without_track_ids() -> None:
+    """Monitor JSON must expose only current-frame monsters and nearest distance."""
 
-    tracker = _tracker()
-    tracks = tracker.update(
+    distances = calculate_monster_detection_distances(
         [
             _detection(0, "axe_stump", 70),
             _detection(1, "green_mushroom", 110),
         ],
-        frame_index=0,
+        _own_player(),
     )
-    distances = calculate_monster_distances(tracks, _own_player())
 
     output = build_monitoring_output(
         frame_index=0,
         own_player=_own_player(),
-        monster_tracks=tracks,
         monster_distances=distances,
         entity_detection_count=3,
+        monster_detection_count=2,
+        attack_range_pixels=35.0,
     )
 
     assert output["entity_detection_count"] == 3
-    assert output["monster_track_count"] == 2
-    assert output["target_track_id"] == tracks[0].track_id
-    assert output["monster_tracks"][0]["class_name"] == "axe_stump"
-    assert output["monster_tracks"][0]["horizontal_distance_pixels"] == 30.0
+    assert output["monster_count"] == 2
+    assert output["nearest_monster_class"] == "axe_stump"
+    assert output["nearest_monster_horizontal_distance_pixels"] == 30.0
+    assert output["is_within_attack_range"] is True
+    assert "target_track_id" not in output
+
+
+def test_monitoring_output_has_no_stale_target_when_detector_did_not_run() -> None:
+    """A skipped detection frame must never reuse a previous monster target."""
+
+    output = build_monitoring_output(
+        frame_index=1,
+        own_player=_own_player(),
+        monster_distances=[],
+        entity_detection_count=0,
+        monster_detection_count=0,
+        detector_ran=False,
+        attack_range_pixels=35.0,
+    )
+
+    assert output["detector_ran"] is False
+    assert output["monster_count"] == 0
+    assert output["nearest_monster_feet"] is None
+    assert output["is_within_attack_range"] is False

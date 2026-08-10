@@ -1,4 +1,4 @@
-"""Normalize YOLO26 results and select monsters relative to the own-player track."""
+"""Normalize YOLO26 results and measure current monsters from the own player."""
 
 from __future__ import annotations
 
@@ -32,9 +32,11 @@ class EntityDetection:
 
 @dataclass(frozen=True, slots=True)
 class TargetDistance:
-    """Pair a monster candidate with its weighted distance from the player."""
+    """Pair one current-frame monster with component and weighted distances."""
 
     detection: EntityDetection
+    horizontal_distance_pixels: float
+    vertical_distance_pixels: float
     weighted_distance_pixels: float
 
 
@@ -135,7 +137,7 @@ def find_nearest_monster(
     detections: Sequence[EntityDetection],
     own_player: OwnPlayerObservation,
     *,
-    excluded_class_names: frozenset[str] = frozenset({"player_character"}),
+    excluded_class_names: frozenset[str] = frozenset({"player", "player_character"}),
     vertical_distance_weight: float = 1.5,
 ) -> TargetDistance | None:
     """Select the closest non-player entity using weighted feet-point distance.
@@ -146,22 +148,106 @@ def find_nearest_monster(
     changing the normalized detection format.
     """
 
-    if own_player.feet is None:
-        return None
+    distances = calculate_monster_detection_distances(
+        detections,
+        own_player,
+        excluded_class_names=excluded_class_names,
+        vertical_distance_weight=vertical_distance_weight,
+    )
+    return distances[0] if distances else None
+
+
+def calculate_monster_detection_distances(
+    detections: Sequence[EntityDetection],
+    own_player: OwnPlayerObservation,
+    *,
+    excluded_class_names: frozenset[str] = frozenset({"player", "player_character"}),
+    vertical_distance_weight: float = 1.5,
+) -> list[TargetDistance]:
+    """Return sorted distances for current-frame monsters without trajectory state.
+
+    Generic player detections are excluded by default. If the own-player
+    identity is unavailable, the function returns no distances rather than
+    using a stale position. The result contains no predicted or persisted
+    monster state and is therefore safe to discard when detection is skipped.
+    """
+
     if vertical_distance_weight <= 0:
         raise ValueError("vertical_distance_weight must be positive")
+    if own_player.feet is None:
+        return []
     player_x, player_y = own_player.feet
-    best_target: TargetDistance | None = None
+    distances: list[TargetDistance] = []
     for detection in detections:
         if detection.class_name in excluded_class_names:
             continue
         entity_x, entity_y = detection.feet
-        delta_x = entity_x - player_x
-        delta_y = (entity_y - player_y) * vertical_distance_weight
-        distance = float(np.hypot(delta_x, delta_y))
-        if best_target is None or distance < best_target.weighted_distance_pixels:
-            best_target = TargetDistance(detection, distance)
-    return best_target
+        horizontal_distance = abs(entity_x - player_x)
+        vertical_distance = abs(entity_y - player_y)
+        weighted_distance = float(
+            np.hypot(
+                horizontal_distance,
+                vertical_distance * vertical_distance_weight,
+            )
+        )
+        distances.append(
+            TargetDistance(
+                detection=detection,
+                horizontal_distance_pixels=float(horizontal_distance),
+                vertical_distance_pixels=float(vertical_distance),
+                weighted_distance_pixels=weighted_distance,
+            )
+        )
+    return sorted(distances, key=lambda item: item.weighted_distance_pixels)
+
+
+def suppress_duplicate_entity_detections(
+    detections: Sequence[EntityDetection],
+    *,
+    iou_threshold: float = 0.7,
+) -> list[EntityDetection]:
+    """Suppress highly overlapping same-class boxes using confidence order.
+
+    The operation is class-aware so an overlapping player and monster are both
+    retained. A high default intersection-over-union threshold removes near
+    duplicate predictions while preserving tightly packed adjacent monsters.
+    """
+
+    if not 0.0 < iou_threshold <= 1.0:
+        raise ValueError("iou_threshold must be in (0, 1]")
+    kept: list[EntityDetection] = []
+    for detection in sorted(
+        detections,
+        key=lambda item: item.confidence,
+        reverse=True,
+    ):
+        is_duplicate = any(
+            detection.class_name == existing.class_name
+            and _bounding_box_iou(detection.bounding_box, existing.bounding_box)
+            >= iou_threshold
+            for existing in kept
+        )
+        if not is_duplicate:
+            kept.append(detection)
+    return kept
+
+
+def _bounding_box_iou(left_box: BoundingBox, right_box: BoundingBox) -> float:
+    """Calculate intersection over union for two integer bounding boxes."""
+
+    intersection_left = max(left_box.left, right_box.left)
+    intersection_top = max(left_box.top, right_box.top)
+    intersection_right = min(left_box.right, right_box.right)
+    intersection_bottom = min(left_box.bottom, right_box.bottom)
+    intersection_width = max(0, intersection_right - intersection_left)
+    intersection_height = max(0, intersection_bottom - intersection_top)
+    intersection_area = intersection_width * intersection_height
+    if intersection_area == 0:
+        return 0.0
+    left_area = left_box.width * left_box.height
+    right_area = right_box.width * right_box.height
+    union_area = left_area + right_area - intersection_area
+    return intersection_area / union_area if union_area > 0 else 0.0
 
 
 def _to_numpy(tensor_like: object) -> np.ndarray:

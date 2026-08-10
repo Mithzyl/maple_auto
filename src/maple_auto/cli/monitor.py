@@ -11,15 +11,16 @@ import mss
 import numpy as np
 
 from maple_auto.cli.track_self import parse_screen_region
-from maple_auto.inference import Yolo26EntityDetector
+from maple_auto.inference import (
+    TargetDistance,
+    Yolo26EntityDetector,
+    calculate_monster_detection_distances,
+    suppress_duplicate_entity_detections,
+)
 from maple_auto.tracking import (
-    MonsterTrackObservation,
-    MonsterTracker,
     OwnPlayerObservation,
     OwnPlayerTracker,
-    TrackedMonsterDistance,
     TrackerConfig,
-    calculate_monster_distances,
 )
 from maple_auto.tracking.own_player import draw_observation
 
@@ -36,31 +37,32 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--confidence", type=float, default=0.35)
     parser.add_argument("--image-size", type=int, default=640)
     parser.add_argument("--device")
-    parser.add_argument("--detect-every-frames", type=int, default=2)
+    parser.add_argument("--detect-every-frames", type=int, default=1)
+    parser.add_argument("--duplicate-iou-threshold", type=float, default=0.7)
+    parser.add_argument(
+        "--attack-range-pixels",
+        type=float,
+        help="Optional weighted pixel distance used only to report range state.",
+    )
     parser.add_argument("--print-every-frames", type=int, default=10)
     parser.add_argument("--maximum-frames", type=int, default=0)
     parser.add_argument("--preview", action="store_true")
     return parser
 
 
-def draw_monster_tracks(
+def draw_monster_distances(
     frame_bgr: np.ndarray,
-    monster_tracks: list[MonsterTrackObservation],
-    target_track_id: int | None,
+    monster_distances: list[TargetDistance],
 ) -> np.ndarray:
-    """Draw monster IDs, recent trajectories, and the nearest current target."""
+    """Draw only current-frame monster boxes, feet, and measured distances."""
 
     rendered = frame_bgr.copy()
-    for track in monster_tracks:
-        box = track.bounding_box
-        is_target = track.track_id == target_track_id
+    for index, distance in enumerate(monster_distances):
+        detection = distance.detection
+        box = detection.bounding_box
+        is_target = index == 0
         color = (0, 0, 255) if is_target else (255, 120, 0)
         thickness = 3 if is_target else 1
-        trajectory_points = [
-            (int(round(x)), int(round(y))) for x, y in track.trajectory_feet
-        ]
-        for start, end in zip(trajectory_points, trajectory_points[1:]):
-            cv2.line(rendered, start, end, color, 1)
         cv2.rectangle(
             rendered,
             (box.left, box.top),
@@ -70,12 +72,20 @@ def draw_monster_tracks(
         )
         cv2.putText(
             rendered,
-            f"#{track.track_id} {track.class_name} {track.status.value}",
+            f"{detection.class_name} d={distance.weighted_distance_pixels:.1f}px",
             (box.left, max(16, box.top - 5)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.45,
             color,
             1,
+        )
+        feet_x, feet_y = detection.feet
+        cv2.circle(
+            rendered,
+            (int(round(feet_x)), int(round(feet_y))),
+            4,
+            color,
+            -1,
         )
     return rendered
 
@@ -84,69 +94,78 @@ def build_monitoring_output(
     *,
     frame_index: int,
     own_player: OwnPlayerObservation,
-    monster_tracks: list[MonsterTrackObservation],
-    monster_distances: list[TrackedMonsterDistance],
+    monster_distances: list[TargetDistance],
     entity_detection_count: int,
+    monster_detection_count: int,
     detector_ran: bool = True,
+    attack_range_pixels: float | None = None,
 ) -> dict[str, object]:
-    """Serialize current identity, trajectory, and distance state for JSON output."""
+    """Serialize only current-frame monster distances without persisted targets."""
 
-    distance_by_track_id = {
-        item.track.track_id: item for item in monster_distances
-    }
     nearest_target = monster_distances[0] if monster_distances else None
-    serialized_tracks: list[dict[str, object]] = []
-    for track in monster_tracks:
-        distance = distance_by_track_id.get(track.track_id)
-        serialized_tracks.append(
+    serialized_monsters: list[dict[str, object]] = []
+    for distance in monster_distances:
+        detection = distance.detection
+        serialized_monsters.append(
             {
-                "track_id": track.track_id,
-                "class_name": track.class_name,
-                "status": track.status.value,
-                "missed_frames": track.missed_frames,
-                "feet": track.feet,
-                "horizontal_distance_pixels": (
-                    round(distance.horizontal_distance_pixels, 2)
-                    if distance is not None
-                    else None
+                "class_name": detection.class_name,
+                "confidence": round(detection.confidence, 6),
+                "feet": detection.feet,
+                "horizontal_distance_pixels": round(
+                    distance.horizontal_distance_pixels,
+                    2,
                 ),
-                "vertical_distance_pixels": (
-                    round(distance.vertical_distance_pixels, 2)
-                    if distance is not None
-                    else None
+                "vertical_distance_pixels": round(
+                    distance.vertical_distance_pixels,
+                    2,
                 ),
-                "weighted_distance_pixels": (
-                    round(distance.weighted_distance_pixels, 2)
-                    if distance is not None
-                    else None
+                "weighted_distance_pixels": round(
+                    distance.weighted_distance_pixels,
+                    2,
                 ),
             }
         )
+    is_within_attack_range = (
+        nearest_target.weighted_distance_pixels <= attack_range_pixels
+        if nearest_target is not None and attack_range_pixels is not None
+        else False
+    )
     return {
         "frame": frame_index,
         "detector_ran": detector_ran,
         "own_player_status": own_player.status.value,
         "own_player_feet": own_player.feet,
         "entity_detection_count": entity_detection_count,
-        "monster_track_count": len(monster_tracks),
-        "monster_tracks": serialized_tracks,
-        "target_track_id": (
-            nearest_target.track.track_id if nearest_target is not None else None
+        "monster_count": monster_detection_count,
+        "monsters_with_distance": serialized_monsters,
+        "nearest_monster_class": (
+            nearest_target.detection.class_name if nearest_target is not None else None
         ),
-        "target_class": (
-            nearest_target.track.class_name if nearest_target is not None else None
+        "nearest_monster_confidence": (
+            round(nearest_target.detection.confidence, 6)
+            if nearest_target is not None
+            else None
         ),
-        "target_status": (
-            nearest_target.track.status.value if nearest_target is not None else None
+        "nearest_monster_feet": (
+            nearest_target.detection.feet if nearest_target is not None else None
         ),
-        "target_feet": (
-            nearest_target.track.feet if nearest_target is not None else None
+        "nearest_monster_horizontal_distance_pixels": (
+            round(nearest_target.horizontal_distance_pixels, 2)
+            if nearest_target is not None
+            else None
         ),
-        "target_weighted_distance_pixels": (
+        "nearest_monster_vertical_distance_pixels": (
+            round(nearest_target.vertical_distance_pixels, 2)
+            if nearest_target is not None
+            else None
+        ),
+        "nearest_monster_weighted_distance_pixels": (
             round(nearest_target.weighted_distance_pixels, 2)
             if nearest_target is not None
             else None
         ),
+        "attack_range_pixels": attack_range_pixels,
+        "is_within_attack_range": is_within_attack_range,
     }
 
 
@@ -159,56 +178,62 @@ def run_monitoring_loop(args: argparse.Namespace) -> None:
         raise ValueError("--maximum-frames must be zero or positive")
     if args.print_every_frames < 1 or args.print_every_frames > 10_000:
         raise ValueError("--print-every-frames must be between 1 and 10000")
+    if not 0.0 < args.duplicate_iou_threshold <= 1.0:
+        raise ValueError("--duplicate-iou-threshold must be in (0, 1]")
+    if args.attack_range_pixels is not None and args.attack_range_pixels <= 0.0:
+        raise ValueError("--attack-range-pixels must be positive")
     detector = Yolo26EntityDetector(
         args.model,
         confidence_threshold=args.confidence,
         image_size=args.image_size,
         device=args.device,
     )
-    tracker = OwnPlayerTracker.from_template_paths(
+    own_player_tracker = OwnPlayerTracker.from_template_paths(
         args.template,
         TrackerConfig(),
     )
-    monster_tracker = MonsterTracker()
-    entity_detection_count = 0
-    monster_tracks: list[MonsterTrackObservation] = []
     frame_index = 0
 
     with mss.mss() as screen_capture:
         while args.maximum_frames == 0 or frame_index < args.maximum_frames:
             capture = np.asarray(screen_capture.grab(args.region), dtype=np.uint8)
             frame_bgr = capture[:, :, :3]
-            own_player = tracker.update(frame_bgr)
+            own_player = own_player_tracker.update(frame_bgr)
             detector_ran = frame_index % args.detect_every_frames == 0
             if detector_ran:
                 entity_detections = detector.detect(frame_bgr)
                 entity_detection_count = len(entity_detections)
-                monster_tracks = monster_tracker.update(
+                deduplicated_detections = suppress_duplicate_entity_detections(
                     entity_detections,
-                    frame_index=frame_index,
+                    iou_threshold=args.duplicate_iou_threshold,
+                )
+                monster_detection_count = sum(
+                    detection.class_name not in {"player", "player_character"}
+                    for detection in deduplicated_detections
+                )
+                monster_distances = calculate_monster_detection_distances(
+                    deduplicated_detections,
+                    own_player,
                 )
             else:
-                monster_tracks = monster_tracker.update(None, frame_index=frame_index)
-            monster_distances = calculate_monster_distances(
-                monster_tracks,
-                own_player,
-            )
+                entity_detection_count = 0
+                monster_detection_count = 0
+                monster_distances = []
             monitoring_output = build_monitoring_output(
                 frame_index=frame_index,
                 own_player=own_player,
-                monster_tracks=monster_tracks,
                 monster_distances=monster_distances,
                 entity_detection_count=entity_detection_count,
+                monster_detection_count=monster_detection_count,
                 detector_ran=detector_ran,
+                attack_range_pixels=args.attack_range_pixels,
             )
             if frame_index % args.print_every_frames == 0:
                 print(json.dumps(monitoring_output, ensure_ascii=False), flush=True)
             if args.preview:
-                target_track_id = monitoring_output["target_track_id"]
-                rendered = draw_monster_tracks(
+                rendered = draw_monster_distances(
                     frame_bgr,
-                    monster_tracks,
-                    target_track_id if isinstance(target_track_id, int) else None,
+                    monster_distances,
                 )
                 rendered = draw_observation(rendered, own_player)
                 cv2.imshow("Maple entity monitor", rendered)

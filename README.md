@@ -3,9 +3,9 @@
 本项目的视觉层目标包括：
 
 1. 生成怪物与通用玩家角色的 YOLO26 检测/分割训练集；
-2. 用“局部分割 + 时序运动”持续锁定自己的角色和怪物轨迹，并计算每只怪物到自己的距离。
+2. 用“局部分割 + 时序运动”持续锁定自己的角色，并根据当前帧怪物检测计算每只怪物到自己的距离。
 
-最终目标是在确认同一平台后左右移动，并在怪物进入攻击范围时自动攻击。当前阶段只实现只读视觉能力：实体识别、自己的身份锁定、怪物轨迹和距离测算；平台判定、路线规划、自动行走、攻击决策和按键控制均尚未实现。
+最终目标是在确认同一平台后左右移动，并在怪物进入攻击范围时自动攻击。当前阶段以跨平台功能链路开发为验收重点，已经实现只读的实体识别、自己的身份锁定和当前帧怪物距离测算；真实截图检测精度作为已知限制记录，但不阻塞后续功能开发。怪物轨迹、平台判定、路线规划、自动行走、攻击决策和按键控制均不在当前运行链路中。
 
 素材下载流程参考了示例项目的 [`tools/mob_maker.py`](https://github.com/KenYu910645/MapleStoryAutoLevelUp/blob/main/tools/mob_maker.py)，模型接口采用 [Ultralytics YOLO26](https://docs.ultralytics.com/models/yolo26/)。原脚本把透明像素改成绿色，本项目保留透明通道以直接生成框和分割掩码。
 
@@ -21,7 +21,7 @@ YOLO26 可以识别 `player_character`，但画面中的自己和路过玩家都
                          │
                          ├─ 自己的模板 + 局部分割 + 时序运动：锁定自己的身份
                          │
-                         └─ 同类脚点关联 + 速度预测：为怪物分配稳定轨迹编号
+                         └─ 当前帧同类别重叠框去重：保留怪物实测框
                                                 ↓
                          计算每只怪物与自己脚点之间的距离
 ```
@@ -51,6 +51,8 @@ D:\maple_auto\.venv\Scripts\maple-verify.exe
 如果提示找不到 `yolo26n.yaml` 或 `yolo26n-seg.yaml`，说明安装的 Ultralytics 版本尚不包含 YOLO26，需要升级该包。若 `cuda_available=False`，代码仍能用 CPU 运行，但训练前应按 PyTorch 官方安装页面为当前显卡驱动选择 CUDA 版本，不能把 CPU 测试速度当作最终性能。
 
 Ultralytics 和 Matplotlib 的运行设置分别保存在项目内 `.ultralytics`、`.matplotlib`，不依赖用户配置目录。需要改变位置时设置 `MAPLE_ULTRALYTICS_CONFIG_DIR` 或 `MAPLE_MATPLOTLIB_CONFIG_DIR`。
+
+项目以 Windows 游戏运行环境为最终目标，同时在 macOS 上完成数据准备、CPU/MPS 训练、离线推理和视觉链路开发。命令行参数和 `pathlib` 路径处理保持跨平台；Windows 使用 `.venv\Scripts\*.exe`，macOS 使用 `.venv/bin/*`。屏幕区域 `--region left,top,width,height` 取决于操作系统缩放、窗口位置和游戏分辨率，不能直接在两台机器之间复用。
 
 ## 1. 数据来源与用途
 
@@ -86,7 +88,7 @@ API 媒体属于 Nexon；这些素材仅应用于本地探索性研究，使用�
 
 | 数据集 | 页面规模与类别 | 当前用途 | 当前状态 |
 |---|---|---|---|
-| [`maplestory_monster`](https://universe.roboflow.com/maplestory-8odi3/maplestory_monster) | v10 共 830 张；`player`、`monster` | 当前优先训练的通用实体检测模型 | 已下载、完整审查并完成 1 轮 CPU 基准 |
+| [`maplestory_monster`](https://universe.roboflow.com/maplestory-8odi3/maplestory_monster) | v10 共 830 张；`player`、`monster` | 当前优先训练的通用实体检测模型 | 已下载、完整审查并完成 15 轮训练与离线距离测试 |
 | [`keaizhou`](https://universe.roboflow.com/maplestory-8odi3/keaizhou) | 项目页 5732 张；`player`、`monster` | 后续扩大换装人物、密集怪物和技能特效覆盖 | 24 张联合抽查中的 12 张已通过，尚未下载 |
 | [`kezhou`](https://universe.roboflow.com/maplebuddy/kezhou) | 约 2400 张；`player`、`rope`、`monster` | 后续补充绳索附近和攀爬姿态人物 | 候选，尚未抽查和下载 |
 | [`Classic Maplestory`](https://universe.roboflow.com/maplestory-object-detection/classic-maplestory) | 100 张；`Player`、`Mob`、`Rope`、`Item`、`Platform`、`Portal` | 后续地图结构、绳索、平台和传送点研究 | 候选，当前阶段不使用 |
@@ -189,9 +191,9 @@ D:\maple_auto\.venv\Scripts\maple-train.exe `
 
 macOS 对应命令把入口改为 `.venv/bin/maple-train`、路径分隔符改为 `/`。本机 Apple M4 使用完整规范化数据、YOLO26n detect、640 分辨率、批量大小 8、`workers=0` 的 1 轮 CPU 墙钟时间为 `157.34` 秒；训练主体加首次验证约 `0.036` 小时。15 轮预计约 32 至 40 分钟，实际取决于温控和同时运行的程序。
 
-当前阶段选择目标检测模型（object detection），因为轨迹、脚点和距离只依赖边界框，检测模型计算量较小，而且能稳定消费规范化后的全部样本。具体怪物类别和局部掩码继续使用现有 29 类 YOLO26n-seg；等外部数据统一为可靠多边形并建立独立验证集后，再训练通用 `player/monster` 分割模型。
+当前阶段选择目标检测模型（object detection），因为脚点和距离只依赖边界框，检测模型计算量较小，而且能稳定消费规范化后的全部样本。具体怪物类别和局部掩码继续使用现有 29 类 YOLO26n-seg；等外部数据统一为可靠多边形并建立独立验证集后，再训练通用 `player/monster` 分割模型。
 
-本机 PyTorch 已编译 MPS，但在当前 macOS 27 上报告 MPS 不可用；实测指定 `--device mps` 时 Ultralytics 会回退到 CPU，因此没有有效的 MPS 训练耗时。训练入口现会提前拒绝这种请求，防止把 CPU 结果误记为 MPS。当前应使用 `--device cpu`。
+MPS 可用性与启动进程有关：Codex 沙箱中的 PyTorch 进程报告不可用并会回退 CPU，但用户终端完成的 15 轮训练在 `args.yaml` 中记录为 `device: mps`。训练前应在实际启动训练的同一终端检查 `torch.backends.mps.is_available()`；运行目录名称不能作为设备证据。
 
 使用 `.yaml` 从随机权重进行离线管线测试时，可以加 `--no-amp`，避免 Ultralytics 的自动混合精度自检尝试下载参考权重。正式 GPU 训练建议保留自动混合精度。
 
@@ -214,28 +216,53 @@ D:\maple_auto\.venv\Scripts\maple-track-self.exe `
 - `lost`：遮挡超过上限，身份锁已清除；
 - `feet`：角色脚底中心，后续用于平台判断和怪物距离，而不是使用外接框中心。
 
-`maple_auto.inference.Yolo26EntityDetector` 会把 YOLO26 的检测和分割结果统一为同一种坐标结构；`find_nearest_monster` 排除 `player_character` 后，使用自己与怪物的脚底中心计算距离。当前垂直距离权重默认为 `1.5`，用于降低选择其他平台怪物的概率；这只是当前阶段的启发式规则，不是地图路线规划。
+`maple_auto.inference.Yolo26EntityDetector` 会把 YOLO26 的检测和分割结果统一为同一种坐标结构；距离计算会排除 `player` 和 `player_character`，再使用自己与当前帧怪物的脚底中心计算距离。当前垂直距离权重默认为 `1.5`，用于降低选择其他平台怪物的概率；这只是当前阶段的启发式规则，不是地图路线规划。
 
 训练出权重后，可用只读监视器把 YOLO26 和身份跟踪组合起来：
 
 ```powershell
 D:\maple_auto\.venv\Scripts\maple-monitor.exe `
-  --model runs/entities/yolo26n_segment/weights/best.pt `
+  --model runs/entities/yolo26n_detect_maplestory_monster_v10_cpu_15epochs-2/weights/best.pt `
   --template data/self_templates/stand.png `
   --region 320,180,1280,720 `
+  --confidence 0.25 `
+  --duplicate-iou-threshold 0.7 `
+  --attack-range-pixels 180 `
   --preview
 ```
 
-监视器不包含按键控制。`--detect-every-frames 2` 让自己的模板追踪每帧运行、YOLO26 每两帧运行一次；检测间隔帧中的怪物位置由轨迹速度预测，超过丢失上限后删除该轨迹。
+macOS 离线开发或屏幕测试使用相同参数语义：
+
+```bash
+.venv/bin/maple-monitor \
+  --model runs/entities/yolo26n_detect_maplestory_monster_v10_cpu_15epochs-2/weights/best.pt \
+  --template data/self_templates/stand.png \
+  --region 320,180,1280,720 \
+  --confidence 0.25 \
+  --duplicate-iou-threshold 0.7 \
+  --attack-range-pixels 180 \
+  --preview
+```
+
+监视器不包含按键控制。YOLO26 默认每帧运行，`--duplicate-iou-threshold 0.7` 会按类别保留置信度最高的重叠框。可以用 `--detect-every-frames` 降低检测频率，但跳过的帧会明确输出零只怪物和空距离，不会复用或预测旧框。`--attack-range-pixels` 只输出距离是否进入指定范围，不会触发攻击。
 
 每次 JSON 输出包含：
 
 - `own_player_status`、`own_player_feet`：自己的身份状态和脚点；
-- `monster_tracks`：每只怪物的稳定 `track_id`、类别、实测或预测状态、脚点、丢失帧数，以及水平、垂直和加权距离；
-- `target_track_id`、`target_weighted_distance_pixels`：当前加权距离最近的怪物；
-- `detector_ran`：本帧是否实际运行了 YOLO，便于区分实测帧和轨迹预测帧。
+- `monster_count`、`monsters_with_distance`：当前检测帧的怪物数，以及每只怪物的类别、置信度、脚点、水平、垂直和加权距离；
+- `nearest_monster_*`：当前加权距离最近的怪物及其距离，不包含跨帧轨迹编号；
+- `attack_range_pixels`、`is_within_attack_range`：可选距离阈值和只读范围判断；
+- `detector_ran`：本帧是否实际运行了 YOLO；为 `false` 时怪物和距离字段为空。
 
 垂直距离权重只能降低选中其他高度怪物的概率，不能证明怪物与自己处于同一平台。平台判定必须使用后续的地形或运动约束模块。
+
+2026-08-10 使用 15 轮权重完成了离线距离检查。两张“民俗”截图在分别执行全图重新捕获时置信度为 `1.0000` 和 `0.9436`；一段 20 帧数据集视频需要“技能特效姿态”和“无特效姿态”两个模板，之后自己的角色 20 帧均保持 `tracked`。单个带特效模板会在特效消失后漂移，因此实际运行至少需要站立、移动和攻击等多个姿态模板。
+
+同一段怪物密集序列在检测置信度 `0.25` 下重新使用无状态距离链路测试：自己的角色 20/20 帧锁定；20/20 帧都有当前怪物和距离；平均原始实体检测数为 `23.85`，同类交并比（IoU）`0.7` 去重后平均怪物数为 `20.55`；最近怪物的加权距离范围为 `231.20` 至 `486.32` 像素。持久化怪物轨迹数和背景旧预测框均为 `0`。这解决了旧轨迹漂移，证明当前帧距离功能链路可以继续开发；当前权重对三张独立真实截图的泛化问题留待后续数据迭代，不作为本阶段功能阻塞项。
+
+### HP/MP 检测状态
+
+当前尚未实现 HP（生命值）和 MP（魔法值）检测。仓库中没有对应的图像区域配置、状态条颜色解析、OCR、监视器输出字段或测试；现有截图中的底部状态栏只作为画面内容输入，不会被读取。后续实现应作为独立的只读 UI 状态模块，根据 Windows 游戏窗口的实际 UI 比例配置 HP/MP 区域，并在 macOS 上使用保存截图做离线测试；在该模块完成前，任何自动恢复、停止攻击或资源不足判断都没有可靠输入。
 
 ## 数据集仍需要的真实校验
 
@@ -255,7 +282,7 @@ D:\maple_auto\.venv\Scripts\maple-monitor.exe `
 D:\maple_auto\.venv\Scripts\python.exe -m pytest
 ```
 
-测试覆盖素材命名与 ZIP 路径安全、检测/分割标签范围、旧数据集混入保护，以及角色移动、短时遮挡、身份丢失和远处相同外观玩家不抢占本地轨迹。
+测试覆盖素材命名与 ZIP 路径安全、检测/分割标签范围、旧数据集混入保护、角色移动、短时遮挡、身份丢失、远处相同外观玩家不抢占自己的身份，以及当前帧怪物去重、玩家排除、距离排序和跳帧不复用旧目标。
 
 ## 当前已验证基线
 
@@ -268,9 +295,12 @@ D:\maple_auto\.venv\Scripts\python.exe -m pytest
 - 本机权重：`runs/entities/yolo26n_segment_macos_cpu_dev_5epochs/weights/best.pt`，SHA-256 为 `c26b8c64b90bcab0f79e636abc09078c63c7683b30b033d13d62cab70b6cc5e2`；
 - 通用检测数据：830 张图、6306 个原始实例；规范化后 6303 个纯检测实例，Ultralytics 扫描训练/验证数据均为 `0 corrupt`；
 - 通用检测 CPU 单轮基准：YOLO26n detect、640 分辨率、批量大小 8、数据加载进程 0，墙钟时间 `157.34` 秒；
-- MPS 当前不可用：PyTorch 2.13 在 macOS 27 的运行时检查失败，项目会拒绝 `--device mps`，避免 Ultralytics 静默回退 CPU；
-- 真实战斗截图暴露明显域差距：通用人物只有低置信度候选，斧木妖漏检，伤害数字和小地图产生误检，因此合成验证指标不能代表真实游戏精度；
-- 怪物轨迹测试覆盖稳定编号、检测间隔预测、同类多实例关联、玩家排除、丢失清除和相对距离。
+- 通用检测 15 轮权重：`runs/entities/yolo26n_detect_maplestory_monster_v10_cpu_15epochs-2/weights/best.pt`，训练配置实际为 MPS、批量大小 16；验证集框 mAP50 `0.83728`、mAP50-95 `0.57023`；
+- 独立测试集合指标：框 mAP50 `0.85482`、mAP50-95 `0.61862`；`monster` 和 `player` 的 mAP50-95 分别为 `0.64524`、`0.59199`。由于存在跨集合近重复视频帧，这些数字可能偏乐观；
+- 15 轮最佳权重 SHA-256：`7e41e0914271d7b7b75fe26dc33bbaf9fb48ef1f051c0f0c938e5a0f16de7f81`；
+- 三张对话真实截图在置信度 `0.25` 下均无检测；降至 `0.05` 后只得到战斗截图底部 UI 的两个低置信度 `player` 误检，实际人物和怪物仍漏检；该结果记录为后续数据迭代基线，不阻塞当前功能链路开发；
+- 自己的双姿态模板可稳定通过 20 帧测试；无状态距离链路把持久化怪物轨迹和预测旧框降为 `0`，20/20 帧均输出当前怪物距离；当前主要风险转为真实截图漏检和误检，尚不能用于攻击条件。
+- HP/MP 检测尚未实现，监视器当前没有生命值、魔法值或资源不足状态输出。
 
 当前 5 轮预训练权重已在合成验证集上取得非零指标，但仍应加入真实游戏画面并用独立截图评估。`docs/training/yolo26n_segment_pretrained_5epochs.md` 是原项目 Windows/RTX 5060 的参考实验记录，不代表这台 Mac 的本机结果。
 
