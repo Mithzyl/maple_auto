@@ -12,6 +12,7 @@ from PyQt6.QtGui import QCloseEvent, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -147,6 +148,7 @@ class MapleAutoMainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 8, 0)
         layout.addWidget(self._build_source_group())
         layout.addWidget(self._build_model_group())
+        layout.addWidget(self._build_recovery_action_group())
         layout.addWidget(self._build_template_group())
         layout.addStretch(1)
 
@@ -250,6 +252,54 @@ class MapleAutoMainWindow(QMainWindow):
         layout.addWidget(hint)
         return group
 
+    def _build_recovery_action_group(self) -> QGroupBox:
+        """Create future Windows HP/MP action switches and threshold settings."""
+
+        group = QGroupBox("恢复动作（Windows预留）")
+        layout = QVBoxLayout(group)
+        (
+            hp_action_row,
+            self.hp_recovery_action_checkbox,
+            self.hp_recovery_threshold_percent_spin,
+        ) = self._create_recovery_action_setting("HP")
+        (
+            mp_action_row,
+            self.mp_recovery_action_checkbox,
+            self.mp_recovery_threshold_percent_spin,
+        ) = self._create_recovery_action_setting("MP")
+        layout.addLayout(hp_action_row)
+        layout.addLayout(mp_action_row)
+        hint = QLabel(
+            "仅保留当前界面选择；尚不调用恢复策略或按键。经验值只显示，不触发物品。"
+        )
+        hint.setObjectName("actionSettingHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        return group
+
+    def _create_recovery_action_setting(
+        self,
+        resource_name: str,
+    ) -> tuple[QHBoxLayout, QCheckBox, QSpinBox]:
+        """Build one disabled-by-default recovery action with a 50 percent threshold."""
+
+        row = QHBoxLayout()
+        checkbox = QCheckBox(f"启用 {resource_name} 恢复动作")
+        threshold_label = QLabel("低于")
+        threshold_spin = QSpinBox()
+        threshold_spin.setRange(1, 100)
+        threshold_spin.setValue(50)
+        threshold_spin.setSuffix("%")
+        threshold_spin.setMaximumWidth(78)
+        threshold_spin.setToolTip(
+            f"未来 Windows 恢复动作在 {resource_name} 低于此比例时触发"
+        )
+        row.addWidget(checkbox)
+        row.addStretch(1)
+        row.addWidget(threshold_label)
+        row.addWidget(threshold_spin)
+        return row, checkbox, threshold_spin
+
     def _build_result_panel(self) -> QWidget:
         """Create aspect-fitted preview, frame metadata, and detection table."""
 
@@ -258,7 +308,7 @@ class MapleAutoMainWindow(QMainWindow):
         layout.setContentsMargins(8, 0, 0, 0)
         self.preview_label = QLabel("离线预览将在这里显示")
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_label.setMinimumSize(640, 400)
+        self.preview_label.setMinimumSize(640, 360)
         self.preview_label.setStyleSheet(
             "background: #111827; color: #94a3b8; border-radius: 6px;"
         )
@@ -275,6 +325,8 @@ class MapleAutoMainWindow(QMainWindow):
         metadata_layout.addWidget(self.own_player_label)
         layout.addLayout(metadata_layout)
 
+        layout.addWidget(self._build_resource_status_strip())
+
         self.detection_table = QTableWidget(0, 4)
         self.detection_table.setHorizontalHeaderLabels(
             ["类别", "置信度", "边界框", "脚点"]
@@ -287,9 +339,88 @@ class MapleAutoMainWindow(QMainWindow):
         )
         self.detection_table.setAlternatingRowColors(True)
         self.detection_table.horizontalHeader().setStretchLastSection(True)
-        self.detection_table.setMinimumHeight(180)
+        self.detection_table.setMinimumHeight(160)
         layout.addWidget(self.detection_table)
         return panel
+
+    def _build_resource_status_strip(self) -> QGroupBox:
+        """Create compact HP, MP, and experience placeholders below the preview."""
+
+        group = QGroupBox("HUD 资源状态 · 界面预留")
+        group.setObjectName("resourceStatusGroup")
+        group.setMaximumHeight(116)
+        layout = QHBoxLayout(group)
+        layout.setContentsMargins(4, 12, 4, 4)
+        layout.setSpacing(0)
+
+        (
+            hp_metric,
+            self.hp_resource_value_label,
+            self.hp_resource_progress_bar,
+            self.hp_resource_state_label,
+        ) = self._create_resource_display("HP", "hpResourceProgress")
+        (
+            mp_metric,
+            self.mp_resource_value_label,
+            self.mp_resource_progress_bar,
+            self.mp_resource_state_label,
+        ) = self._create_resource_display("MP", "mpResourceProgress")
+        (
+            experience_metric,
+            self.experience_resource_value_label,
+            self.experience_resource_progress_bar,
+            self.experience_resource_state_label,
+        ) = self._create_resource_display(
+            "经验值",
+            "experienceResourceProgress",
+        )
+        for metric_index, metric in enumerate(
+            (hp_metric, mp_metric, experience_metric)
+        ):
+            if metric_index > 0:
+                divider = QFrame()
+                divider.setFrameShape(QFrame.Shape.VLine)
+                divider.setObjectName("resourceDivider")
+                layout.addWidget(divider)
+            layout.addWidget(metric, 1)
+        return group
+
+    def _create_resource_display(
+        self,
+        resource_name: str,
+        progress_object_name: str,
+    ) -> tuple[QWidget, QLabel, QProgressBar, QLabel]:
+        """Build one always-visible resource placeholder awaiting observation data."""
+
+        metric = QWidget()
+        metric.setObjectName("resourceMetric")
+        metric_layout = QVBoxLayout(metric)
+        metric_layout.setContentsMargins(12, 2, 12, 2)
+        metric_layout.setSpacing(2)
+
+        heading_layout = QHBoxLayout()
+        heading_layout.setSpacing(8)
+        resource_name_label = QLabel(resource_name)
+        resource_name_label.setObjectName("resourceNameLabel")
+        resource_value_label = QLabel("--")
+        resource_value_label.setObjectName("resourceValueLabel")
+        heading_layout.addWidget(resource_name_label)
+        heading_layout.addStretch(1)
+        heading_layout.addWidget(resource_value_label)
+        metric_layout.addLayout(heading_layout)
+
+        progress_bar = QProgressBar()
+        progress_bar.setObjectName(progress_object_name)
+        progress_bar.setRange(0, 10_000)
+        progress_bar.setValue(0)
+        progress_bar.setFormat("等待数据")
+        progress_bar.setTextVisible(True)
+        metric_layout.addWidget(progress_bar)
+
+        resource_state_label = QLabel("等待资源识别接入")
+        resource_state_label.setObjectName("resourceStateLabel")
+        metric_layout.addWidget(resource_state_label)
+        return metric, resource_value_label, progress_bar, resource_state_label
 
     def _apply_visual_style(self) -> None:
         """Apply one restrained operational theme with preview-led hierarchy."""
@@ -322,6 +453,19 @@ class MapleAutoMainWindow(QMainWindow):
                 font-weight: 600;
                 min-width: 130px;
             }
+            QLabel#actionSettingHint, QLabel#resourceStateLabel {
+                color: #64748b;
+                font-size: 12px;
+            }
+            QLabel#resourceNameLabel {
+                color: #475569;
+                font-weight: 600;
+            }
+            QLabel#resourceValueLabel {
+                color: #0f172a;
+                font-size: 18px;
+                font-weight: 700;
+            }
             QGroupBox {
                 border: 0;
                 border-top: 1px solid #dbe1e8;
@@ -347,6 +491,15 @@ class MapleAutoMainWindow(QMainWindow):
             QLineEdit:focus, QComboBox:focus, QSpinBox:focus,
             QDoubleSpinBox:focus, QListWidget:focus {
                 border: 1px solid #2563eb;
+            }
+            QCheckBox {
+                min-height: 28px;
+                spacing: 8px;
+                color: #334155;
+            }
+            QCheckBox::indicator {
+                width: 16px;
+                height: 16px;
             }
             QPushButton {
                 min-height: 30px;
@@ -378,6 +531,17 @@ class MapleAutoMainWindow(QMainWindow):
                 color: #334155;
             }
             QProgressBar::chunk { background: #2563eb; border-radius: 4px; }
+            QProgressBar:disabled {
+                background: #edf1f5;
+                color: #94a3b8;
+            }
+            QProgressBar#hpResourceProgress::chunk { background: #dc4c4c; }
+            QProgressBar#mpResourceProgress::chunk { background: #3979d6; }
+            QProgressBar#experienceResourceProgress::chunk { background: #65a30d; }
+            QFrame#resourceDivider {
+                color: #dbe1e8;
+                margin: 2px 0;
+            }
             QTableWidget {
                 border: 1px solid #dbe1e8;
                 border-radius: 5px;

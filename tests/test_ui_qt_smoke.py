@@ -27,3 +27,38 @@ def test_main_window_exposes_offline_phase_one_controls() -> None:
 
     window.close()
     application.processEvents()
+
+
+def test_resource_displays_are_always_visible_and_actions_default_to_50_percent() -> None:
+    """Resource values stay visible while future HP/MP actions remain UI-only."""
+
+    application = QApplication.instance() or QApplication([])
+    window = MapleAutoMainWindow()
+
+    assert window.hp_resource_progress_bar.isEnabled()
+    assert window.mp_resource_progress_bar.isEnabled()
+    assert window.experience_resource_progress_bar.isEnabled()
+    assert window.hp_resource_progress_bar.format() == "等待数据"
+    assert window.mp_resource_progress_bar.format() == "等待数据"
+    assert window.experience_resource_progress_bar.format() == "等待数据"
+    assert window.hp_resource_state_label.text() == "等待资源识别接入"
+    assert window.mp_resource_state_label.text() == "等待资源识别接入"
+    assert window.experience_resource_state_label.text() == "等待资源识别接入"
+
+    assert not window.hp_recovery_action_checkbox.isChecked()
+    assert not window.mp_recovery_action_checkbox.isChecked()
+    assert window.hp_recovery_threshold_percent_spin.value() == 50
+    assert window.mp_recovery_threshold_percent_spin.value() == 50
+
+    window.hp_recovery_action_checkbox.setChecked(True)
+    window.hp_recovery_threshold_percent_spin.setValue(42)
+    application.processEvents()
+
+    assert window.hp_recovery_action_checkbox.isChecked()
+    assert window.hp_recovery_threshold_percent_spin.value() == 42
+    assert window.hp_resource_progress_bar.format() == "等待数据"
+    assert window.analysis_thread is None
+    assert window.analysis_worker is None
+
+    window.close()
+    application.processEvents()
