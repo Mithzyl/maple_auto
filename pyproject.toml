@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest"]
+ui = ["PyQt6>=6,<7"]
 
 [project.scripts]
 maple-audit-dataset = "maple_auto.cli.audit_dataset:main"
@@ -32,6 +33,7 @@ maple-prepare-detection-dataset = "maple_auto.cli.prepare_detection_dataset:main
 maple-read-resources = "maple_auto.cli.read_resources:main"
 maple-track-self = "maple_auto.cli.track_self:main"
 maple-train = "maple_auto.cli.train:main"
+maple-ui = "maple_auto.cli.ui:main"
 maple-verify = "maple_auto.cli.verify:main"
 
 [tool.setuptools.packages.find]

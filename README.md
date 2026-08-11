@@ -33,7 +33,7 @@ YOLO26 可以识别 `player_character`，但画面中的自己和路过玩家都
 当前工作区使用项目内虚拟环境：
 
 ```powershell
-D:\maple_auto\.venv\Scripts\python.exe -m pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -e ".[test]"
+D:\maple_auto\.venv\Scripts\python.exe -m pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -e ".[test,ui]"
 ```
 
 所有安装命令都使用 `--no-cache-dir`。验证环境：
@@ -53,6 +53,34 @@ D:\maple_auto\.venv\Scripts\maple-verify.exe
 Ultralytics 和 Matplotlib 的运行设置分别保存在项目内 `.ultralytics`、`.matplotlib`，不依赖用户配置目录。需要改变位置时设置 `MAPLE_ULTRALYTICS_CONFIG_DIR` 或 `MAPLE_MATPLOTLIB_CONFIG_DIR`。
 
 项目以 Windows 游戏运行环境为最终目标，同时在 macOS 上完成数据准备、CPU/MPS 训练、离线推理和视觉链路开发。命令行参数和 `pathlib` 路径处理保持跨平台；Windows 使用 `.venv\Scripts\*.exe`，macOS 使用 `.venv/bin/*`。屏幕区域 `--region left,top,width,height` 取决于操作系统缩放、窗口位置和游戏分辨率，不能直接在两台机器之间复用。
+
+### 阶段1：PyQt 离线分析界面
+
+阶段1已经提供跨平台 PyQt 图形界面，用于在没有游戏客户端的 macOS 上继续开发，也用于把同一套离线验证流程交付到 Windows。启动界面：
+
+```powershell
+D:\maple_auto\.venv\Scripts\maple-ui.exe
+```
+
+macOS 使用：
+
+```bash
+.venv/bin/python -m pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -e ".[test,ui]"
+.venv/bin/maple-ui
+```
+
+当前界面支持：
+
+- 选择单张截图、按文件名排序的截图目录或视频作为离线输入；
+- 设置最大分析帧数，未填写时仍有 10000 帧安全上限，避免误选长视频后无限占用资源；
+- 选择 YOLO 权重和“自动”、CPU、Apple MPS、CUDA 0 设备，并配置置信度、图像尺寸和同类重复框交并比阈值；
+- 可选添加多个自己的角色姿态模板；没有模板时仍可检查通用玩家与怪物检测；
+- 在后台线程逐帧推理，界面保持可响应；停止按钮采用协作式取消，在当前推理帧结束后停止；
+- 只保留最新一帧预览和实体表格，不在内存中累计全部标注画面；视频句柄在完成、失败或取消后都会释放。
+
+阶段1明确不读取实时游戏窗口、不发送按键，也不包含 HP、MP、经验值识别和自动使用物品。Windows 游戏客户区捕获、DPI 与窗口尺寸校准属于后续阶段；因此当前界面中的图片和视频尺寸可以变化，但未来实时运行必须以实际客户区坐标为准。
+
+本机已用 15 轮通用检测权重在 CPU 上完成 PyQt 后台线程的真实单帧联调：界面正常结束并展示 18 个当前帧实体。该数字只用于证明“选择输入—后台推理—预览与表格更新”的功能链路，不是模型精度指标。
 
 ## 1. 数据来源与用途
 
